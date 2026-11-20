@@ -4082,6 +4082,12 @@ Sta::clearLogicConstants()
   sim->clear();
 }
 
+bool
+Sta::logicConstantsPropagated(const Mode *mode) const
+{
+  return mode->sim()->constantsPropagated();
+}
+
 ////////////////////////////////////////////////////////////////
 
 void

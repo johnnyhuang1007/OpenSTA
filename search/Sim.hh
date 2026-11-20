@@ -60,6 +60,10 @@ public:
   void setObserver(SimObserver *observer);
   void ensureConstantsPropagated();
   void constantsInvalid();
+  // True when the constants were propagated with the mode's constraints
+  // (set_case_analysis/set_logic included, unlike findLogicConstants()) and
+  // nothing has invalidated them since.
+  bool constantsPropagated() const { return valid_ && incremental_; }
 
   // Dertived by Sim from set_case_analysis or set_logic constant.
   LogicValue simValue(const Pin *pin) const;

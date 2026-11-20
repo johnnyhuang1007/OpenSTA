@@ -1260,6 +1260,8 @@ public:
                            const Mode *mode);
   // Clear propagated sim constants.
   void clearLogicConstants();
+  // True if the mode's constants are propagated with its constraints and valid.
+  bool logicConstantsPropagated(const Mode *mode) const;
 
   // Instances sorted by max driver pin slew.
   InstanceSeq slowDrivers(int count);
