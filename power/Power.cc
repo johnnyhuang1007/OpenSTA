@@ -115,6 +115,7 @@ Power::clear()
   seq_activity_map_.clear();
   activity_map_.clear();
   activities_valid_ = false;
+  clearFuncBdds();
   instance_powers_.clear();
   corner_ = nullptr;
 }
@@ -609,13 +610,96 @@ Power::evalActivity(FuncExpr *expr,
   if (func_port &&  func_port->direction()->isInternal())
     return findSeqActivity(inst, func_port);
   else {
-    DdNode *bdd = bdd_.funcBdd(expr);
-    float duty = evalBddDuty(bdd, inst);
-    float density = evalBddActivity(bdd, inst);
-    Cudd_RecursiveDeref(bdd_.cuddMgr(), bdd);
-    bdd_.clearVarMap();
+    // evalBddDuty + evalBddActivity on the function's cached BDD and Boolean differences
+    const FuncBdd &func_bdd = funcBdd(expr);
+    float duty = evalBddDuty(func_bdd.bdd, func_bdd, inst);
+    float density = 0.0;
+    for (const auto &[port, diff] : func_bdd.diffs) {
+      const Pin *pin = findLinkPin(inst, port);
+      if (pin) {
+        PwrActivity var_activity = findActivity(pin);
+        float diff_duty = evalBddDuty(diff, func_bdd, inst);
+        float var_density = var_activity.density() * diff_duty;
+        density += var_density;
+        debugPrint(debug_, "power_activity", 3, "var %s %.3e * %.3f = %.3e",
+                   port->name(),
+                   var_activity.density(),
+                   diff_duty,
+                   var_density);
+      }
+    }
     return PwrActivity(density, duty, PwrActivityOrigin::propagated);
   }
+}
+
+const Power::FuncBdd &
+Power::funcBdd(const FuncExpr *expr)
+{
+  auto cached = func_bdds_.find(expr);
+  if (cached != func_bdds_.end())
+    return cached->second;
+  FuncBdd &func_bdd = func_bdds_[expr];
+  func_bdd.bdd = bdd_.funcBdd(expr);
+  for (const auto [port, var_node] : bdd_.portVarMap()) {
+    unsigned int var_index = Cudd_NodeReadIndex(var_node);
+    func_bdd.var_port[var_index] = port;
+    DdNode *diff = Cudd_bddBooleanDiff(bdd_.cuddMgr(), func_bdd.bdd, var_index);
+    Cudd_Ref(diff);
+    func_bdd.diffs.emplace_back(port, diff);
+  }
+  bdd_.clearVarMap();
+  return func_bdd;
+}
+
+void
+Power::clearFuncBdds()
+{
+  for (auto &[expr, func_bdd] : func_bdds_) {
+    Cudd_RecursiveDeref(bdd_.cuddMgr(), func_bdd.bdd);
+    for (auto &[port, diff] : func_bdd.diffs)
+      Cudd_RecursiveDeref(bdd_.cuddMgr(), diff);
+  }
+  func_bdds_.clear();
+}
+
+// evalBddDuty with the variable -> port numbering of a cached function BDD.
+float
+Power::evalBddDuty(DdNode *bdd,
+                   const FuncBdd &func_bdd,
+                   const Instance *inst)
+{
+  if (Cudd_IsConstant(bdd)) {
+    if (bdd == Cudd_ReadOne(bdd_.cuddMgr()))
+      return 1.0;
+    else if (bdd == Cudd_ReadLogicZero(bdd_.cuddMgr()))
+      return 0.0;
+    else
+      criticalError(1101, "unknown cudd constant");
+  }
+  else {
+    float duty0 = evalBddDuty(Cudd_E(bdd), func_bdd, inst);
+    float duty1 = evalBddDuty(Cudd_T(bdd), func_bdd, inst);
+    unsigned int index = Cudd_NodeReadIndex(bdd);
+    int var_index = Cudd_ReadPerm(bdd_.cuddMgr(), index);
+    auto var_port = func_bdd.var_port.find(var_index);
+    const LibertyPort *port = (var_port != func_bdd.var_port.end()) ? var_port->second : nullptr;
+    if (port == nullptr)
+      return 0.0;
+    if (port->direction()->isInternal())
+      return findSeqActivity(inst, const_cast<LibertyPort*>(port)).duty();
+    else {
+      const Pin *pin = findLinkPin(inst, port);
+      if (pin) {
+        PwrActivity var_activity = findActivity(pin);
+        float var_duty = var_activity.duty();
+        float duty = duty0 * (1.0 - var_duty) + duty1 * var_duty;
+        if (Cudd_IsComplement(bdd))
+          duty = 1.0 - duty;
+        return duty;
+      }
+    }
+  }
+  return 0.0;
 }
 
 // Find duty when from_port is sensitized.
@@ -624,6 +708,13 @@ Power::evalDiffDuty(FuncExpr *expr,
                     LibertyPort *from_port,
                     const Instance *inst)
 {
+  // Bdd::findNode matches the port by LibertyPortLess (name), not by pointer.
+  const FuncBdd &func_bdd = funcBdd(expr);
+  LibertyPortLess port_less;
+  for (const auto &[port, diff] : func_bdd.diffs) {
+    if (!port_less(port, from_port) && !port_less(from_port, port))
+      return evalBddDuty(diff, func_bdd, inst);
+  }
   DdNode *bdd = bdd_.funcBdd(expr);
   DdNode *var_node = bdd_.findNode(from_port);
   unsigned var_index = Cudd_NodeReadIndex(var_node);
@@ -710,6 +801,8 @@ Power::ensureActivities()
 {
   Stats stats(debug_, report_);
   if (!activities_valid_) {
+    // The function BDDs live as long as one set of activities (the libraries may have changed).
+    clearFuncBdds();
     // No need to propagate activites if global activity is set.
     if (!global_activity_.isSet()) {
       // Clear existing activities.

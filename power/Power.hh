@@ -25,6 +25,8 @@
 #pragma once
 
 #include <utility>
+#include <unordered_map>
+#include <vector>
 
 #include "StaConfig.hh"  // CUDD
 #include "UnorderedMap.hh"
@@ -227,6 +229,20 @@ protected:
                         const Instance *inst);
   float evalBddDuty(DdNode *bdd,
                     const Instance *inst);
+  // A liberty function's BDD, its variable -> port numbering and its Boolean difference
+  // wrt each variable, built once per function: evalActivity / evalDiffDuty rebuilt them
+  // on every call (every instance, every activity pass).
+  struct FuncBdd
+  {
+    DdNode *bdd;
+    std::map<unsigned, const LibertyPort*> var_port;  // Bdd::varIndexPort at build time
+    std::vector<std::pair<const LibertyPort*, DdNode*>> diffs;  // Bdd::portVarMap order
+  };
+  const FuncBdd &funcBdd(const FuncExpr *expr);
+  float evalBddDuty(DdNode *bdd,
+                    const FuncBdd &func_bdd,
+                    const Instance *inst);
+  void clearFuncBdds();
   void findUnannotatedPins(const Instance *inst,
                            PinSeq &unannotated_pins);
   size_t pinCount();
@@ -244,6 +260,8 @@ private:
   PwrSeqActivityMap seq_activity_map_;
   bool activities_valid_;
   Bdd bdd_;
+  // Keyed by the liberty-owned FuncExpr; cleared with the activities (funcBdd).
+  std::unordered_map<const FuncExpr*, FuncBdd> func_bdds_;
   std::map<const Instance*, PowerResult> instance_powers_;
   bool instance_powers_valid_;
   const Corner *corner_;
