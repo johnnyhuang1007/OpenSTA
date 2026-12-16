@@ -4680,8 +4680,23 @@ Sta::replaceEquivCellBefore(const Instance *inst,
         else {
           // Force delay calculation on output pins.
           Vertex *vertex = graph_->pinDrvrVertex(pin);
-          if (vertex)
+          if (vertex) {
             graph_delay_calc_->delayInvalid(vertex);
+            // Output-to-output arcs (e.g. full adder CON -> SN) start at an
+            // output pin; replace their timing arc sets too.
+            VertexOutEdgeIterator edge_iter(vertex, graph_);
+            while (edge_iter.hasNext()) {
+              Edge *edge = edge_iter.next();
+              if (!edge->isWire()) {
+                TimingArcSet *from_set = edge->timingArcSet();
+                TimingArcSet *to_set = to_cell->findTimingArcSet(from_set);
+                if (to_set)
+                  edge->setTimingArcSet(to_set);
+                else
+                  report_->critical(1564, "corresponding timing arc set not found in equiv cells");
+              }
+            }
+          }
         }
       }
     }
